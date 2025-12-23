@@ -10,8 +10,8 @@ from types import TracebackType
 
 from requests import Response
 
-from vnpy_evo.event import EventEngine
-from vnpy_evo.trader.constant import (
+from vnpy.event import EventEngine
+from vnpy.trader.constant import (
     Direction,
     Exchange,
     Interval,
@@ -20,9 +20,9 @@ from vnpy_evo.trader.constant import (
     Product,
     Status
 )
-from vnpy_evo.trader.gateway import BaseGateway
-from vnpy_evo.trader.utility import round_to, ZoneInfo
-from vnpy_evo.trader.object import (
+from vnpy.trader.gateway import BaseGateway
+from vnpy.trader.utility import round_to, ZoneInfo
+from vnpy.trader.object import (
     AccountData,
     BarData,
     CancelRequest,
@@ -95,7 +95,8 @@ INTERVAL_VT2OKX: dict[Interval, str] = {
 PRODUCT_OKX2VT: dict[str, Product] = {
     "SWAP": Product.FUTURES,
     "SPOT": Product.SPOT,
-    "FUTURES": Product.FUTURES
+    "FUTURES": Product.FUTURES,
+    "OPTION": Product.OPTION
 }
 PRODUCT_VT2OKX: dict[Product, str] = {v: k for k, v in PRODUCT_OKX2VT.items()}
 
@@ -278,7 +279,7 @@ class OkxRestApi(RestClient):
         self.secret = secret.encode()
         self.passphrase = passphrase
 
-        if server == "TEST":
+        if server == "DEMO":
             self.simulated = True
 
         self.connect_time = int(datetime.now().strftime("%y%m%d%H%M%S"))
@@ -293,7 +294,7 @@ class OkxRestApi(RestClient):
         self.init(host, proxy_host, proxy_port)
 
         self.start()
-        self.gateway.write_log("REST API started")
+        self.gateway.write_log(f"{self.gateway_name}, REST API started")
 
         self.query_time()
         self.query_order()
@@ -318,12 +319,26 @@ class OkxRestApi(RestClient):
     def query_contract(self) -> None:
         """Query available contract"""
         for inst_type in PRODUCT_OKX2VT.keys():
-            self.add_request(
-                "GET",
-                "/api/v5/public/instruments",
-                callback=self.on_query_contract,
-                params={"instType": inst_type}
-            )
+            if inst_type == "OPTION":
+                self.add_request(
+                    "GET",
+                    "/api/v5/public/instruments",
+                    callback=self.on_query_contract,
+                    params={"instType": inst_type, "uly": "BTC-USD"}
+                )
+                self.add_request(
+                    "GET",
+                    "/api/v5/public/instruments",
+                    callback=self.on_query_contract,
+                    params={"instType": inst_type, "uly": "ETH-USD"}
+                )
+            else:
+                self.add_request(
+                    "GET",
+                    "/api/v5/public/instruments",
+                    callback=self.on_query_contract,
+                    params={"instType": inst_type}
+                )
 
     def on_query_time(self, packet: dict, request: Request) -> None:
         """Callback of server time query"""
@@ -331,7 +346,7 @@ class OkxRestApi(RestClient):
         server_time: datetime = datetime.fromtimestamp(timestamp / 1000)
         local_time: datetime = datetime.now()
 
-        msg: str = f"Server time: {server_time}, local time: {local_time}"
+        msg: str = f"{self.gateway_name}, Server time: {server_time}, local time: {local_time}"
         self.gateway.write_log(msg)
 
     def on_query_order(self, packet: dict, request: Request) -> None:
@@ -343,7 +358,7 @@ class OkxRestApi(RestClient):
             )
             self.gateway.on_order(order)
 
-        self.gateway.write_log("Open orders data is received")
+        self.gateway.write_log(f"{self.gateway_name}, Open orders data is received")
 
     def on_query_contract(self, packet: dict, request: Request) -> None:
         """Callback of available contracts query"""
@@ -375,7 +390,7 @@ class OkxRestApi(RestClient):
             symbol_contract_map[contract.symbol] = contract
             self.gateway.on_contract(contract)
 
-        self.gateway.write_log(f"Available {d['instType']} contracts data is received")
+        self.gateway.write_log(f"{self.gateway_name}, Available {d['instType']} contracts data is received")
 
     def on_error(
         self,
@@ -387,7 +402,7 @@ class OkxRestApi(RestClient):
         """General error callback"""
         detail: str = self.exception_detail(exception_type, exception_value, tb, request)
 
-        msg: str = f"Exception catched by REST API: {detail}"
+        msg: str = f"{self.gateway_name}, Exception catched by REST API: {detail}"
         self.gateway.write_log(msg)
 
         print(detail)
@@ -417,7 +432,7 @@ class OkxRestApi(RestClient):
 
             # Break loop if request is failed
             if resp.status_code // 100 != 2:
-                msg = f"Query kline history failed, status code: {resp.status_code}, message: {resp.text}"
+                msg = f"{self.gateway_name}, Query kline history failed, status code: {resp.status_code}, message: {resp.text}"
                 self.gateway.write_log(msg)
                 break
             else:
@@ -447,7 +462,7 @@ class OkxRestApi(RestClient):
 
                 begin: str = data["data"][-1][0]
                 end: str = data["data"][0][0]
-                msg: str = f"Query kline history finished, {req.symbol} - {req.interval.value}, {parse_timestamp(begin)} - {parse_timestamp(end)}"
+                msg: str = f"{self.gateway_name}, Query kline history finished, {req.symbol} - {req.interval.value}, {parse_timestamp(begin)} - {parse_timestamp(end)}"
                 self.gateway.write_log(msg)
 
                 # Update end time
@@ -531,14 +546,14 @@ class OkxWebsocketPublicApi(WebsocketClient):
 
     def on_connected(self) -> None:
         """Callback when server is connected"""
-        self.gateway.write_log("Public websocket API is connected")
+        self.gateway.write_log(f"{self.gateway_name}, Public websocket API is connected")
 
         for req in list(self.subscribed.values()):
             self.subscribe(req)
 
     def on_disconnected(self) -> None:
         """Callback when server is disconnected"""
-        self.gateway.write_log("Public websocket API is disconnected")
+        self.gateway.write_log(f"{self.gateway_name}, Public websocket API is disconnected")
 
     def on_packet(self, packet: dict) -> None:
         """Callback of data update"""
@@ -549,7 +564,7 @@ class OkxWebsocketPublicApi(WebsocketClient):
             elif event == "error":
                 code: str = packet["code"]
                 msg: str = packet["msg"]
-                self.gateway.write_log(f"Public websocket API request failed, status code: {code}, message: {msg}")
+                self.gateway.write_log(f"{self.gateway_name}, Public websocket API request failed, status code: {code}, message: {msg}")
         else:
             channel: str = packet["arg"]["channel"]
             callback: callable = self.callbacks.get(channel, None)
@@ -562,7 +577,7 @@ class OkxWebsocketPublicApi(WebsocketClient):
         """General error callback"""
         detail: str = self.exception_detail(exception_type, exception_value, tb)
 
-        msg: str = f"Exception catched by public websocket API: {detail}"
+        msg: str = f"{self.gateway_name}, Exception catched by public websocket API: {detail}"
         self.gateway.write_log(msg)
 
         print(detail)
@@ -661,12 +676,12 @@ class OkxWebsocketPrivateApi(WebsocketClient):
 
     def on_connected(self) -> None:
         """Callback when server is connected"""
-        self.gateway.write_log("Private websocket API is connected")
+        self.gateway.write_log(f"{self.gateway_name}, Private websocket API is connected")
         self.login()
 
     def on_disconnected(self) -> None:
         """Callback when server is disconnected"""
-        self.gateway.write_log("Private websocket API is disconnected")
+        self.gateway.write_log(f"{self.gateway_name}, Private websocket API is disconnected")
 
     def on_packet(self, packet: dict) -> None:
         """Callback of data update"""
@@ -685,7 +700,7 @@ class OkxWebsocketPrivateApi(WebsocketClient):
         """General error callback"""
         detail: str = self.exception_detail(exception_type, exception_value, tb)
 
-        msg: str = f"私有频道触发异常: {detail}"
+        msg: str = f"{self.gateway_name}, 私有频道触发异常: {detail}"
         self.gateway.write_log(msg)
 
         print(detail)
@@ -694,15 +709,15 @@ class OkxWebsocketPrivateApi(WebsocketClient):
         """Callback of login error"""
         code: str = packet["code"]
         msg: str = packet["msg"]
-        self.gateway.write_log(f"Priavte websocket API request failed, status code: {code}, message: {msg}")
+        self.gateway.write_log(f"{self.gateway_name}, Priavte websocket API request failed, status code: {code}, message: {msg}")
 
     def on_login(self, packet: dict) -> None:
         """Callback of user login"""
         if packet["code"] == '0':
-            self.gateway.write_log("Private websocket API login successful")
+            self.gateway.write_log(f"{self.gateway_name}, Private websocket API login successful")
             self.subscribe_topic()
         else:
-            self.gateway.write_log("Private websocket API login failed")
+            self.gateway.write_log(f"{self.gateway_name}, Private websocket API login failed")
 
     def on_order(self, packet: dict) -> None:
         """Callback of order update"""
@@ -796,7 +811,7 @@ class OkxWebsocketPrivateApi(WebsocketClient):
             self.gateway.on_order(copy(order))
 
             msg: str = d["sMsg"]
-            self.gateway.write_log(f"Send order failed, status code: {code}, message: {msg}")
+            self.gateway.write_log(f"{self.gateway_name}, Send order failed, status code: {code}, message: {msg}")
 
     def on_cancel_order(self, packet: dict) -> None:
         """Callback of cancel order"""
@@ -804,7 +819,7 @@ class OkxWebsocketPrivateApi(WebsocketClient):
         if packet["code"] != "0":
             code: str = packet["code"]
             msg: str = packet["msg"]
-            self.gateway.write_log(f"Cancel order failed, status code: {code}, message: {msg}")
+            self.gateway.write_log(f"{self.gateway_name}, Cancel order failed, status code: {code}, message: {msg}")
             return
 
         # Failed to process
@@ -815,7 +830,7 @@ class OkxWebsocketPrivateApi(WebsocketClient):
                 return
 
             msg: str = d["sMsg"]
-            self.gateway.write_log(f"Cancel order failed, status code: {code}, message: {msg}")
+            self.gateway.write_log(f"{self.gateway_name}, Cancel order failed, status code: {code}, message: {msg}")
 
     def login(self) -> None:
         """User login"""
@@ -861,13 +876,13 @@ class OkxWebsocketPrivateApi(WebsocketClient):
         """Send new order"""
         # Check order type
         if req.type not in ORDERTYPE_VT2OKX:
-            self.gateway.write_log(f"Send order failed, order type not supported: {req.type.value}")
+            self.gateway.write_log(f"{self.gateway_name}, Send order failed, order type not supported: {req.type.value}")
             return
 
         # Check symbol
         contract: ContractData = symbol_contract_map.get(req.symbol, None)
         if not contract:
-            self.gateway.write_log(f"Send order failed, symbol not found: {req.symbol}")
+            self.gateway.write_log(f"{self.gateway_name}, Send order failed, symbol not found: {req.symbol}")
             return
 
         # Generate local orderid
@@ -936,8 +951,10 @@ def generate_timestamp() -> str:
 
 def parse_timestamp(timestamp: str) -> datetime:
     """Parse timestamp to datetime"""
-    dt: datetime = datetime.fromtimestamp(int(timestamp) / 1000)
-    return dt.replace(tzinfo=UTC_TZ)
+    #dt: datetime = datetime.fromtimestamp(int(timestamp) / 1000)
+    #return dt.replace(tzinfo=UTC_TZ)
+    dt: datetime = datetime.fromtimestamp(int(timestamp) / 1000, tz=UTC_TZ)
+    return dt
 
 
 def get_float_value(data: dict, key: str) -> float:
